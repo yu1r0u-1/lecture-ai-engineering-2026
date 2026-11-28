@@ -5,10 +5,10 @@
 """
 
 import json
+import random
+from datetime import datetime
 from functools import cache
 from pathlib import Path
-
-from app.config import api_error_message
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 MAX_RESULTS = 3
@@ -81,48 +81,50 @@ def get_lecture_summary(lecture: int) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def search_materials(query: str) -> str:
-    """第1〜3回の本講義資料を検索し、関連ページの本文・タイトル・ページ番号を返す。
+def make_quiz(lecture: int) -> str:
+    """指定した回の用語集から確認問題を1問作る。
 
-    queryに調べたい内容を指定する。
+    利用者が確認問題・復習問題・クイズの出題を求めたときに使う。
+    lecture に対象回を整数で渡す。第0回や用語がない回では、用語集に問題を作れる用語がない旨を返す。
+    存在しない回では、その回が存在しない旨を返す。
     """
-    from google.genai.errors import APIError
-    import sqlite3
-    from app.retrieval import search
+    lecture_path = DATA_DIR / "lectures" / f"{lecture:02d}.md"
+    if not lecture_path.exists():
+        return f"第{lecture}回は存在しません。"
 
-    try:
-        return json.dumps({"results": search(query)}, ensure_ascii=False)
-    except (ValueError, FileNotFoundError, sqlite3.Error) as e:
-        return json.dumps({"error": str(e), "results": []}, ensure_ascii=False)
-    except APIError as e:
-        return json.dumps({"error": api_error_message(e.code), "results": []}, ensure_ascii=False)
+    terms = [entry for entry in load_glossary() if entry["lecture"] == lecture]
+    if not terms:
+        return f"第{lecture}回の確認問題用語が用語集に見つかりませんでした。"
+
+    selected = random.choice(terms)
+    return json.dumps(
+        {
+            "question": f"「{selected['term']}」の意味は？",
+            "answer": selected["definition"],
+        },
+        ensure_ascii=False,
+    )
 
 
-def browse_tree(node_id: str | None = None) -> str:
-    """目次とページの先頭文を返す。ページIDを指定すると全文を返す。
+def save_learning_log(quiz_result: str, lecture: int | None = None) -> str:
+    """make_quiz の実行結果を学習記録として learning_log フォルダに保存する。
 
-    最初はnode_idを省略する。続いて返されたIDを指定して目次をたどる。
+    quiz_result には make_quiz が返した文字列を渡し、lecture には対象回を整数で渡す。
+    保存した際は保存先のファイル名を返す。
     """
-    from app.retrieval import browse_tree as browse
+    learning_log_dir = DATA_DIR / "learning_log"
+    learning_log_dir.mkdir(parents=True, exist_ok=True)
 
-    try:
-        return json.dumps(browse(node_id), ensure_ascii=False)
-    except (ValueError, OSError) as e:
-        return json.dumps({"error": str(e)}, ensure_ascii=False)
-
-
-def search_graph(query: str) -> str:
-    """資料を検索し、前後ページ・共通用語をたどって関連ページの本文と引用情報を返す。
-
-    queryに調べたい内容を指定する。
-    """
-    import sqlite3
-    from google.genai.errors import APIError
-    from app.retrieval import search_graph as search
-
-    try:
-        return json.dumps(search(query), ensure_ascii=False)
-    except (ValueError, OSError, sqlite3.Error) as e:
-        return json.dumps({"error": str(e)}, ensure_ascii=False)
-    except APIError as e:
-        return json.dumps({"error": api_error_message(e.code)}, ensure_ascii=False)
+    saved_at = datetime.now()
+    filename = saved_at.strftime("%Y%m%d_%H%M%S_%f") + ".json"
+    record = {
+        "tool": "make_quiz",
+        "lecture": lecture,
+        "quiz_result": quiz_result,
+        "saved_at": saved_at.isoformat(),
+    }
+    (learning_log_dir / filename).write_text(
+        json.dumps(record, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return f"学習記録を保存しました: data/learning_log/{filename}"
